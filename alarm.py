@@ -4,6 +4,9 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 URL = "https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=1h&outputsize=3&timezone=UTC"
+# Twelve Data cevap vermezse: anahtarsiz anlik spot fiyat
+SWISSQUOTE = "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD"
+GOLDAPI = "https://api.gold-api.com/price/XAU"
 SURE = 350 * 60
 ARALIK = 120
 
@@ -30,6 +33,40 @@ def veri(anahtar):
     if d.get("status") != "ok":
         raise RuntimeError(f"API hata kodu {d.get('code')}")
     return d["values"]
+
+
+def indir(url):
+    istek = urllib.request.Request(url, headers={"User-Agent": "altin-alarm"})
+    with urllib.request.urlopen(istek, timeout=30) as y:
+        return json.load(y)
+
+
+def yedek_fiyat(an):
+    """Swissquote, olmazsa gold-api. 10 dakikadan eski fiyat kullanilmaz."""
+    try:
+        d = indir(SWISSQUOTE)[0]
+        p = d["spreadProfilePrices"][0]
+        if an.timestamp() - d["ts"] / 1000 < 600:
+            return round((p["bid"] + p["ask"]) / 2, 2)
+    except Exception as h:
+        print("swissquote hatasi:", type(h).__name__)
+    d = indir(GOLDAPI)
+    if an - datetime.fromisoformat(d["updatedAt"]) >= timedelta(minutes=10):
+        raise RuntimeError("yedek fiyatlar eski")
+    return round(float(d["price"]), 2)
+
+
+def yedek(an, gorulen):
+    """veri() bicimi: bu saat ve, son 5 dakikasinda ornek varsa, onceki saat.
+    Saatlik kapanis o ornekten yaklasik alinir."""
+    fiyat = yedek_fiyat(an)
+    saat = an.replace(minute=0, second=0, microsecond=0)
+    gorulen[saat] = (an, fiyat)
+    ornekler = [(saat, fiyat)]
+    once = saat - timedelta(hours=1)
+    if once in gorulen and gorulen[once][0].minute >= 55:
+        ornekler.append((once, gorulen[once][1]))
+    return [{"datetime": s.strftime("%Y-%m-%d %H:%M:%S"), "close": f} for s, f in ornekler]
 
 
 def kapanmis_mum(mumlar, an):
@@ -118,13 +155,17 @@ def main():
         d["nabiz"] = date.today().isoformat()
         kaydet(d)
     bitis = time.monotonic() + SURE
-    hata, son_mum = 0, None
+    hata, son_mum, gorulen = 0, None, {}
     while time.monotonic() < bitis:
         basla = time.monotonic()
         an = datetime.now(timezone.utc)
         if acik(an) or not d["test"]:  # ilk test bildirimi kapali piyasada da gider
             try:
-                mumlar = veri(anahtar)
+                try:
+                    mumlar = veri(anahtar)
+                except Exception as h:
+                    print(f"Twelve Data hatasi: {type(h).__name__}, yedek kaynak")
+                    mumlar = yedek(an, gorulen)
                 hata = 0
                 fiyat = float(mumlar[0]["close"])
                 if not d["test"] and bildir(f"Altın alarmı kuruldu, şu an: {yaz(fiyat)}"):
