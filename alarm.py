@@ -145,8 +145,10 @@ def kaydet(d):
 
 def main():
     anahtar = os.environ.get("TWELVE_DATA_KEY")
-    if not anahtar or not os.environ.get("NTFY_TOPIC"):
-        sys.exit("TWELVE_DATA_KEY ve NTFY_TOPIC secret'lari gerekli")
+    if not os.environ.get("NTFY_TOPIC"):
+        sys.exit("NTFY_TOPIC secret'i gerekli")
+    if not anahtar:
+        print("TWELVE_DATA_KEY bos, yalniz yedek kaynak kullaniliyor")
     git("pull", "-q", "--rebase")  # kuyrukta beklemis olabilir
     with open("durum.json") as f:
         d = json.load(f)
@@ -161,10 +163,13 @@ def main():
         an = datetime.now(timezone.utc)
         if acik(an) or not d["test"]:  # ilk test bildirimi kapali piyasada da gider
             try:
-                try:
-                    mumlar = veri(anahtar)
-                except Exception as h:
-                    print(f"Twelve Data hatasi: {type(h).__name__}, yedek kaynak")
+                mumlar = None
+                if anahtar:
+                    try:
+                        mumlar = veri(anahtar)
+                    except Exception as h:
+                        print(f"Twelve Data hatasi: {type(h).__name__}, yedek kaynak")
+                if mumlar is None:
                     mumlar = yedek(an, gorulen)
                 hata = 0
                 fiyat = float(mumlar[0]["close"])
